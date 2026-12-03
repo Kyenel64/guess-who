@@ -37,6 +37,11 @@ To play with friends over the internet, put the server behind HTTPS (Caddy, a
 Cloudflare tunnel, fly.io, …). WebSockets need no extra setup: the client
 connects to `/ws` on the same host.
 
+To fill a room with sample players for local testing, create a room in the
+browser, then run `cd server && go run ./cmd/bots -room CODE -n 3` (add
+`-url` for a server other than http://localhost:8080). Each bot passes its
+turn after 2 seconds (`-delay`); Ctrl+C removes them from the room.
+
 Tests: `cd server && go test -race ./...`
 
 ## How a round works
