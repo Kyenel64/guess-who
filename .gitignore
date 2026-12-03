@@ -1,0 +1,28 @@
+# Secrets: only .env.example is committed
+.env
+.env.*
+!.env.example
+
+# Dependencies and build output
+node_modules/
+web/dist/
+*.tsbuildinfo
+
+# Go build output
+server/server
+server/guesswho
+*.exe
+*.test
+*.out
+
+# Card cache (regenerated at runtime)
+server/data/
+
+# Logs, editors, OS files
+*.log
+npm-debug.log*
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
