@@ -39,6 +39,8 @@ const (
 	maxTextLen      = 200
 	maxTopicLen     = 100
 	hostGracePeriod = 60 * time.Second
+	// genCooldown stops a host from looping generate → cancel → generate.
+	genCooldown = 10 * time.Second
 )
 
 // DeckSource is the card pipeline as seen by a room.
@@ -93,6 +95,7 @@ type Room struct {
 	deckBusy    bool // a reroll/replace is running outside the lock
 	genID       int
 	cancelGen   context.CancelFunc
+	lastGenAt   time.Time
 	round       int
 
 	// Play.
@@ -365,6 +368,10 @@ func (r *Room) generate(p *Player, topic, difficulty string, preview *bool) erro
 	if n < MinPlayers {
 		return fmt.Errorf("need at least %d players online", MinPlayers)
 	}
+	if wait := genCooldown - time.Since(r.lastGenAt); wait > 0 {
+		return fmt.Errorf("wait %d more seconds before making new cards", int(wait.Seconds())+1)
+	}
+	r.lastGenAt = time.Now()
 	r.topic = topic
 	r.difficulty = cards.ParseDifficulty(difficulty)
 	if preview != nil {
@@ -374,7 +381,7 @@ func (r *Room) generate(p *Player, topic, difficulty string, preview *bool) erro
 	r.status = "Starting…"
 	r.genID++
 	id := r.genID
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(cards.WithRoom(context.Background(), r.Code), 3*time.Minute)
 	r.cancelGen = cancel
 	req := cards.Request{Topic: topic, Count: n, Difficulty: r.difficulty}
 	go func() {
@@ -488,7 +495,7 @@ func (r *Room) swapCard(pid string, i int, fetch func(context.Context, *cards.De
 	r.broadcastLocked()
 	r.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(cards.WithRoom(context.Background(), r.Code), 90*time.Second)
 	defer cancel()
 	card, err := fetch(ctx, deck)
 

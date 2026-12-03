@@ -94,22 +94,43 @@ function NameForm({ initial, button, onSubmit }: { initial: string; button: stri
   );
 }
 
+const PASSWORD_KEY = "gw:password";
+
 function Home({ onEnter }: { onEnter: (code: string) => void }) {
   const [name, setName] = useState(storageGet(NAME_KEY));
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [needPassword, setNeedPassword] = useState(false);
+  const [password, setPassword] = useState(storageGet(PASSWORD_KEY));
+
+  useEffect(() => {
+    fetch("/api/config")
+      .then((r) => r.json())
+      .then((c) => setNeedPassword(!!c.passwordRequired))
+      .catch(() => {});
+  }, []);
 
   const create = async () => {
     unlockAudio();
     if (!name.trim()) return setError("Pick a nickname first.");
+    if (needPassword && !password) return setError("Enter the room password to create a room.");
     setBusy(true);
     setError("");
     try {
-      const res = await fetch("/api/rooms", { method: "POST" });
-      const { code } = await res.json();
+      const res = await fetch("/api/rooms", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        if (res.status === 401) storageSet(PASSWORD_KEY, null);
+        return setError(data.error ?? "Couldn't create a room.");
+      }
       storageSet(NAME_KEY, name.trim());
-      onEnter(code);
+      if (needPassword) storageSet(PASSWORD_KEY, password);
+      onEnter(data.code);
     } catch {
       setError("Couldn't reach the server.");
     } finally {
@@ -127,6 +148,7 @@ function Home({ onEnter }: { onEnter: (code: string) => void }) {
     setError("");
     try {
       const res = await fetch(`/api/rooms/${c}`);
+      if (res.status === 429) return setError("Too many attempts. Try again in a few minutes.");
       if (!res.ok) throw new Error("not found");
       storageSet(NAME_KEY, name.trim());
       onEnter(c);
@@ -147,6 +169,12 @@ function Home({ onEnter }: { onEnter: (code: string) => void }) {
         <span>Nickname</span>
         <input value={name} maxLength={20} onChange={(e) => setName(e.target.value)} placeholder="e.g. Sam" />
       </label>
+      {needPassword && (
+        <label className="field">
+          <span>Room password (only needed to create a room)</span>
+          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" />
+        </label>
+      )}
       <button className="primary big" onClick={create} disabled={busy}>
         Create a room
       </button>

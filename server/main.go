@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -40,18 +41,32 @@ func main() {
 		pipe.Finders = append(pipe.Finders, cards.BraveImageFinder{APIKey: key})
 		log.Printf("image search fallback: enabled (Brave)")
 	}
+	budget, err := cards.NewBudget(env("USAGE_FILE", "data/usage.json"), envInt("AI_DAILY_LIMIT", 300), envInt("AI_ROOM_HOURLY_LIMIT", 60))
+	if err != nil {
+		log.Fatalf("usage file: %v", err)
+	}
 	if key := os.Getenv("ANTHROPIC_API_KEY"); key != "" {
 		claude := cards.NewClaude(key, os.Getenv("ANTHROPIC_MODEL"))
-		pipe.LLM = claude
+		// Every Claude call goes through the budget.
+		pipe.LLM = cards.LimitedLLM{Inner: claude, Budget: budget}
 		if pipe.VisionMode != cards.VisionOff {
-			pipe.Verifier = claude
+			pipe.Verifier = cards.LimitedVerifier{Inner: claude, Budget: budget}
 		}
-		log.Printf("AI cards: enabled (vision check: %s)", pipe.VisionMode)
+		used, _ := budget.Today()
+		log.Printf("AI cards: enabled (vision check: %s; limits: %d calls/day, %d used today; %d calls/room/hour)",
+			pipe.VisionMode, budget.DailyLimit, used, budget.RoomHourly)
 	} else {
 		log.Printf("AI cards: disabled (set ANTHROPIC_API_KEY); the test deck and cached topics still work")
 	}
 
 	hub := game.NewHub(pipe)
+	hub.Password = os.Getenv("ROOM_PASSWORD")
+	hub.MaxRooms = envInt("MAX_ROOMS", 50)
+	hub.TrustProxy = os.Getenv("TRUST_PROXY") == "1"
+	hub.OnRoomClosed = budget.ForgetRoom
+	if hub.Password == "" {
+		log.Printf("WARNING: ROOM_PASSWORD is not set, so anyone who can reach this server can create rooms and use AI credits")
+	}
 	if origins := os.Getenv("ALLOWED_ORIGINS"); origins != "" {
 		allowed := map[string]bool{}
 		for _, o := range strings.Split(origins, ",") {
@@ -64,6 +79,7 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/config", hub.HandleConfig)
 	mux.HandleFunc("POST /api/rooms", hub.HandleCreate)
 	mux.HandleFunc("GET /api/rooms/{code}", hub.HandleInfo)
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
@@ -115,6 +131,18 @@ func sameHost(r *http.Request) bool {
 func dirExists(p string) bool {
 	st, err := os.Stat(p)
 	return err == nil && st.IsDir()
+}
+
+func envInt(k string, def int) int {
+	v := os.Getenv(k)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		log.Fatalf("%s must be a whole number (0 = no limit), got %q", k, v)
+	}
+	return n
 }
 
 func env(k, def string) string {

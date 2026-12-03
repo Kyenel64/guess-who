@@ -50,6 +50,13 @@ People who join mid-round watch as spectators (they see all cards) and are dealt
 
 The server builds a separate state message for every player (`server/game/view.go`). While you're still guessing, your own card's name, picture and ID are never sent to your browser; your seat only has `cardHidden: true`. Your card is revealed to you when you finish or the round ends. The unassigned preview deck goes only to the host. `TestOwnCardNeverSent` checks every message each player receives.
 
+## Guarding AI usage
+
+- **Room password**: set `ROOM_PASSWORD` and only people who know it can create rooms, which is the only way to start AI work. Friends join existing rooms with just the code. Wrong passwords are limited to 10 per IP per 15 minutes.
+- **AI call limits**: every Claude call (card ideas and image checks) counts against `AI_DAILY_LIMIT` (default 300/day across the server, saved in `server/data/usage.json` so restarts don't reset it) and `AI_ROOM_HOURLY_LIMIT` (default 60 per room per hour). When a limit is hit, the host sees a message; the test deck and cached topics keep working. If image checks are over the limit, pictures are kept unchecked.
+- **Abuse limits**: 10 rooms created per IP per hour, at most `MAX_ROOMS` (default 50) open at once, a 10-second cooldown between card generations in a room, and 20 lookups of non-existent room codes per IP per 10 minutes (so codes can't be scanned). Behind a reverse proxy, set `TRUST_PROXY=1` so these see real client IPs.
+- **Backstop**: also set a monthly spend limit for your API key's workspace in the Anthropic Console.
+
 ## AI card pipeline (`server/cards`)
 
 1. **Topic → candidates**: one Claude call with structured JSON output returns about 2× the player count, each `{name, short_description, image_search_query, fame 1-5, aliases, fandom_wiki}`. The LLM never supplies image URLs. Difficulty filters by fame (Easy ≥ 4, Medium ≥ 3, Hard: anything), and names are de-duplicated.
