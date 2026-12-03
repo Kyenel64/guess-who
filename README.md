@@ -28,6 +28,11 @@ Production (one process on :8080, serving the built frontend):
 cd web && npm install && npm run build && cd ../server && go run .
 ```
 
+To host from your own machine with one command, run `./host.sh`. It builds
+everything, starts the server and opens a public Cloudflare quick tunnel (it
+requires `ROOM_PASSWORD` in `.env`, and installs `cloudflared` with Homebrew if
+it's missing). It prints the `https://….trycloudflare.com` link; Ctrl+C stops both.
+
 To play with friends over the internet, put the server behind HTTPS (Caddy, a
 Cloudflare tunnel, fly.io, …). WebSockets need no extra setup: the client
 connects to `/ws` on the same host.
