@@ -5,23 +5,18 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"guesswho/cards"
 )
 
-// fakeSource serves the test deck and counts rerolls.
+// fakeSource serves the test deck.
 type fakeSource struct{ enabled bool }
 
 func (f fakeSource) Enabled() bool { return f.enabled }
 func (fakeSource) Generate(ctx context.Context, req cards.Request, progress func(string)) (*cards.Deck, error) {
 	progress("working")
 	return cards.TestDeck(req.Count), nil
-}
-func (fakeSource) Reroll(ctx context.Context, d *cards.Deck) (cards.Card, error) {
-	return cards.Card{ID: cards.NewID(), Name: "Rerolled Thing"}, nil
-}
-func (fakeSource) Custom(ctx context.Context, name string) (cards.Card, error) {
-	return cards.Card{ID: cards.NewID(), Name: name}, nil
 }
 
 type tc struct {
@@ -97,7 +92,7 @@ func startTestRound(t *testing.T, names ...string) (*Room, []*tc) {
 		ps = append(ps, join(t, r, n))
 	}
 	do(t, r, ps[0], map[string]any{"type": "choose_topic"})
-	do(t, r, ps[0], map[string]any{"type": "test_deck", "preview": false})
+	do(t, r, ps[0], map[string]any{"type": "test_deck"})
 	return r, ps
 }
 
@@ -142,36 +137,78 @@ func TestOwnCardNeverSent(t *testing.T) {
 	}
 }
 
-func TestHostPreviewOnlyToHost(t *testing.T) {
-	r := newRoom("TEST", fakeSource{})
+func TestGeneratedDeckDealtWithoutHostSeeingIt(t *testing.T) {
+	r := newRoom("TEST", fakeSource{enabled: true})
 	host, other := join(t, r, "Host"), join(t, r, "Guest")
 	do(t, r, host, map[string]any{"type": "choose_topic"})
-	do(t, r, host, map[string]any{"type": "test_deck", "preview": true})
-	hv, ov := host.state(t), other.state(t)
-	if hv.Phase != PhaseHostPreview || len(hv.Preview) != 2 {
-		t.Fatalf("host view: phase %s, %d preview cards", hv.Phase, len(hv.Preview))
+	do(t, r, host, map[string]any{"type": "generate", "topic": "anything"})
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		r.mu.Lock()
+		phase := r.phase
+		r.mu.Unlock()
+		if phase == PhasePlaying {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("phase = %s, want playing", phase)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	if len(ov.Preview) != 0 {
-		t.Fatal("guest received the preview deck")
+	for _, p := range []*tc{host, other} {
+		p.drain()
+		own := cardOf(r, p.id)
+		for _, raw := range p.seen {
+			if strings.Contains(raw, `"`+own.Name+`"`) || strings.Contains(raw, own.ID) {
+				t.Fatalf("own card leaked to %s in %s", p.id, raw)
+			}
+		}
 	}
-	if err := doErr(t, r, other, map[string]any{"type": "reroll", "index": 0}); err == nil {
-		t.Fatal("guest could reroll")
+}
+
+func TestJoinDuringGenerationSpectates(t *testing.T) {
+	r := newRoom("TEST", fakeSource{})
+	a, b := join(t, r, "Ann"), join(t, r, "Bo")
+	do(t, r, a, map[string]any{"type": "choose_topic"})
+	r.mu.Lock()
+	r.lockInPlayers()
+	r.phase = PhaseGenerating
+	r.mu.Unlock()
+	late := join(t, r, "Late")
+	if v := late.state(t); v.Phase != PhaseGenerating {
+		t.Fatalf("phase = %s", v.Phase)
 	}
-	do(t, r, host, map[string]any{"type": "reroll", "index": 1})
-	if got := host.state(t).Preview[1].Name; got != "Rerolled Thing" {
-		t.Fatalf("reroll gave %q", got)
+	r.mu.Lock()
+	r.deckReady(cards.TestDeck(3))
+	defer r.mu.Unlock()
+	if r.phase != PhasePlaying {
+		t.Fatalf("phase = %s (%s)", r.phase, r.status)
 	}
-	do(t, r, host, map[string]any{"type": "replace_card", "index": 0, "name": "Grace Hopper"})
-	do(t, r, host, map[string]any{"type": "start_round"})
-	if host.state(t).Phase != PhasePlaying {
-		t.Fatal("round didn't start")
+	if !r.player(a.id).InRound || !r.player(b.id).InRound {
+		t.Fatal("locked-in players weren't dealt in")
 	}
-	names := map[string]bool{}
-	for _, id := range []string{host.id, other.id} {
-		names[cardOf(r, id).Name] = true
+	if p := r.player(late.id); p.InRound || p.CardID != "" {
+		t.Fatal("player who joined during generation was dealt a card")
 	}
-	if !names["Grace Hopper"] || !names["Rerolled Thing"] {
-		t.Fatalf("dealt %v", names)
+}
+
+func TestShortDeckLeavesNoCardlessPlayers(t *testing.T) {
+	r := newRoom("TEST", fakeSource{})
+	join(t, r, "Ann")
+	join(t, r, "Bo")
+	join(t, r, "Cy")
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lockInPlayers()
+	r.phase = PhaseGenerating
+	r.deckReady(cards.TestDeck(2))
+	if r.phase != PhasePlaying {
+		t.Fatalf("phase = %s (%s)", r.phase, r.status)
+	}
+	for _, p := range r.players {
+		if p.InRound != (p.CardID != "") {
+			t.Fatalf("%s: inRound=%v card=%q", p.Name, p.InRound, p.CardID)
+		}
 	}
 }
 

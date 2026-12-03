@@ -1,6 +1,6 @@
 // Mirrors server/game/view.go.
 
-export type Phase = "lobby" | "topic" | "generating" | "host_preview" | "playing" | "round_over";
+export type Phase = "lobby" | "topic" | "generating" | "playing" | "round_over";
 export type Difficulty = "easy" | "medium" | "hard";
 
 export interface CardView {
@@ -44,16 +44,12 @@ export interface RoomView {
   players: PlayerView[];
   topic: string;
   difficulty: Difficulty;
-  withPreview: boolean;
   status: string;
   aiEnabled: boolean;
   round: number;
   turnPlayerId: string;
   turnNum: number;
   log: LogEntry[];
-  preview?: CardView[];
-  deckBusy: boolean;
-  spareCount: number;
   minPlayers: number;
 }
 

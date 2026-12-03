@@ -163,11 +163,10 @@ function PhaseView({ room, send }: { room: RoomView; send: Send }) {
           <div className="spinner" aria-hidden />
           <h2>Making cards for “{room.topic}”</h2>
           <p className="muted">{room.status}</p>
+          {!me?.inRound && <p className="note">Cards are already being made, so you'll watch this round and play the next one.</p>}
           {isHost && <button onClick={() => send({ type: "back_to_topic" })}>Cancel</button>}
         </section>
       );
-    case "host_preview":
-      return isHost ? <HostPreview room={room} send={send} /> : waiting("to check the cards…");
     case "playing":
       return <Playing room={room} send={send} me={me} isHost={isHost} />;
     case "round_over":
@@ -230,7 +229,6 @@ function Lobby({ room, send, isHost }: { room: RoomView; send: Send; isHost: boo
 function TopicForm({ room, send }: { room: RoomView; send: Send }) {
   const [topic, setTopic] = useState(room.topic.includes("test deck") ? "" : room.topic);
   const [difficulty, setDifficulty] = useState<Difficulty>(room.difficulty || "medium");
-  const [preview, setPreview] = useState(room.withPreview);
   const online = room.players.filter((p) => p.connected).length;
   const ideas = ["Pokémon", "90s cartoons", "Famous scientists", "Marvel heroes", "Minecraft mobs", "Pop stars", "Foods of the world"];
   return (
@@ -240,7 +238,7 @@ function TopicForm({ room, send }: { room: RoomView; send: Send }) {
         className="stack"
         onSubmit={(e) => {
           e.preventDefault();
-          if (topic.trim()) send({ type: "generate", topic, difficulty, preview });
+          if (topic.trim()) send({ type: "generate", topic, difficulty });
         }}
       >
         <label className="field">
@@ -262,10 +260,6 @@ function TopicForm({ room, send }: { room: RoomView; send: Send }) {
             </label>
           ))}
         </fieldset>
-        <label className="check">
-          <input type="checkbox" checked={preview} onChange={(e) => setPreview(e.target.checked)} />
-          Let me preview and reroll cards before dealing <small className="muted">(you'll see the deck, not which card is yours)</small>
-        </label>
         {room.status && <p className="error">{room.status}</p>}
         {!room.aiEnabled && (
           <p className="note">AI cards aren't set up on this server (no API key), so only previously cached topics will work. The test deck always works.</p>
@@ -274,7 +268,7 @@ function TopicForm({ room, send }: { room: RoomView; send: Send }) {
           <button className="primary" disabled={!topic.trim()}>
             Make {online} cards
           </button>
-          <button type="button" onClick={() => send({ type: "test_deck", preview })}>
+          <button type="button" onClick={() => send({ type: "test_deck" })}>
             Use test deck
           </button>
           <button type="button" className="link" onClick={() => send({ type: "to_lobby" })}>
@@ -282,67 +276,6 @@ function TopicForm({ room, send }: { room: RoomView; send: Send }) {
           </button>
         </div>
       </form>
-    </section>
-  );
-}
-
-function HostPreview({ room, send }: { room: RoomView; send: Send }) {
-  const [replacing, setReplacing] = useState<number | null>(null);
-  const [custom, setCustom] = useState("");
-  const online = room.players.filter((p) => p.connected).length;
-  const cards = room.preview ?? [];
-  return (
-    <section className="panel">
-      <h2>Check the cards</h2>
-      <p className="muted">
-        Reroll anything too hard, too easy or with a bad picture. Cards are shuffled when dealt.
-        {room.spareCount > 0 && ` ${room.spareCount} spare${room.spareCount === 1 ? "" : "s"} ready.`}
-      </p>
-      {room.status && <p className={room.deckBusy ? "muted" : "error"}>{room.status}</p>}
-      <div className="card-grid">
-        {cards.map((c, i) => (
-          <div key={c.id} className="preview-card">
-            <Card card={c} />
-            {replacing === i ? (
-              <form
-                className="stack tight"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (custom.trim()) send({ type: "replace_card", index: i, name: custom });
-                  setReplacing(null);
-                  setCustom("");
-                }}
-              >
-                <input autoFocus value={custom} onChange={(e) => setCustom(e.target.value)} placeholder="Name" maxLength={100} />
-                <div className="row tight">
-                  <button className="small primary">Use</button>
-                  <button type="button" className="small" onClick={() => setReplacing(null)}>
-                    Cancel
-                  </button>
-                </div>
-              </form>
-            ) : (
-              <div className="row tight">
-                <button className="small" disabled={room.deckBusy} onClick={() => send({ type: "reroll", index: i })}>
-                  🎲 Reroll
-                </button>
-                <button className="small" disabled={room.deckBusy} onClick={() => setReplacing(i)}>
-                  ✏️ Replace
-                </button>
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
-      {cards.length < online && <p className="error">More players joined — go back and make a bigger deck.</p>}
-      <div className="row">
-        <button className="primary big" disabled={room.deckBusy || cards.length < online} onClick={() => send({ type: "start_round" })}>
-          Deal cards & start
-        </button>
-        <button onClick={() => send({ type: "back_to_topic" })} disabled={room.deckBusy}>
-          Different topic
-        </button>
-      </div>
     </section>
   );
 }

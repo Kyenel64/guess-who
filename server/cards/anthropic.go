@@ -12,7 +12,7 @@ import (
 )
 
 // DefaultModel is used when ANTHROPIC_MODEL is not set.
-const DefaultModel = "claude-opus-5-5"
+const DefaultModel = "claude-sonnet-5-5"
 
 // Claude implements both CandidateGenerator and ImageVerifier.
 type Claude struct {
@@ -74,7 +74,7 @@ func (c *Claude) Candidates(ctx context.Context, topic string, n int, d Difficul
 		fmt.Fprintf(&b, "\n\nDo not include any of these (already used): %s", strings.Join(exclude, "; "))
 	}
 
-	resp, err := c.client.Beta.Messages.New(ctx, anthropic.BetaMessageNewParams{
+	resp, err := c.client.Beta.Messages.New(ctx, c.withFallback(anthropic.BetaMessageNewParams{
 		Model:     c.model,
 		MaxTokens: 16000,
 		System:    []anthropic.BetaTextBlockParam{{Text: candidateSystem}},
@@ -83,11 +83,7 @@ func (c *Claude) Candidates(ctx context.Context, topic string, n int, d Difficul
 			Effort: anthropic.BetaOutputConfigEffortMedium,
 			Format: anthropic.BetaJSONOutputFormatParam{Schema: candidateSchema},
 		},
-		// If a safety classifier declines the request, let the API re-serve
-		// it on a fallback model instead of failing the round.
-		Betas:     []anthropic.AnthropicBeta{anthropic.AnthropicBetaServerSideFallback2026_07_01},
-		Fallbacks: anthropic.BetaFallbacksParamOfDefault(),
-	})
+	}))
 	if err != nil {
 		return nil, fmt.Errorf("claude: %w", err)
 	}
@@ -122,7 +118,7 @@ var verifySchema = map[string]any{
 func (c *Claude) Verify(ctx context.Context, img Image, cand Candidate) (bool, error) {
 	prompt := fmt.Sprintf(`This image is meant to go on a party-game card for: %q (%s).
 Does it clearly show that (a photo, artwork, logo or in-game render all count)? Answer matches=false if it shows something else, is mostly text, is a generic icon, or is unrecognizable.`, cand.Name, cand.ShortDescription)
-	resp, err := c.client.Beta.Messages.New(ctx, anthropic.BetaMessageNewParams{
+	resp, err := c.client.Beta.Messages.New(ctx, c.withFallback(anthropic.BetaMessageNewParams{
 		Model:     c.model,
 		MaxTokens: 4000,
 		Messages: []anthropic.BetaMessageParam{anthropic.NewBetaUserMessage(
@@ -133,9 +129,7 @@ Does it clearly show that (a photo, artwork, logo or in-game render all count)? 
 			Effort: anthropic.BetaOutputConfigEffortLow,
 			Format: anthropic.BetaJSONOutputFormatParam{Schema: verifySchema},
 		},
-		Betas:     []anthropic.AnthropicBeta{anthropic.AnthropicBetaServerSideFallback2026_07_01},
-		Fallbacks: anthropic.BetaFallbacksParamOfDefault(),
-	})
+	}))
 	if err != nil {
 		return false, fmt.Errorf("claude vision: %w", err)
 	}
@@ -150,6 +144,18 @@ Does it clearly show that (a photo, artwork, logo or in-game render all count)? 
 		return false, fmt.Errorf("claude vision: bad JSON: %w", err)
 	}
 	return out.Matches, nil
+}
+
+// withFallback lets the API re-serve a request that a safety classifier
+// declines on a fallback model instead of failing the round. Haiku models
+// have no server-side fallback.
+func (c *Claude) withFallback(p anthropic.BetaMessageNewParams) anthropic.BetaMessageNewParams {
+	if strings.HasPrefix(c.model, "claude-haiku") {
+		return p
+	}
+	p.Betas = []anthropic.AnthropicBeta{anthropic.AnthropicBetaServerSideFallback2026_07_01}
+	p.Fallbacks = anthropic.BetaFallbacksParamOfDefault()
+	return p
 }
 
 func finalText(resp *anthropic.BetaMessage) (string, error) {

@@ -1,6 +1,6 @@
 // Package game holds rooms, players and the round state machine:
 //
-//	lobby → topic → generating → host_preview → playing → round_over → (topic | lobby)
+//	lobby → topic → generating → playing → round_over → (topic | lobby)
 //
 // All room state is guarded by Room.mu. Every change ends with a broadcast
 // that sends each client its own filtered view (see view.go): a player's
@@ -24,12 +24,11 @@ import (
 type Phase string
 
 const (
-	PhaseLobby       Phase = "lobby"
-	PhaseTopic       Phase = "topic"
-	PhaseGenerating  Phase = "generating"
-	PhaseHostPreview Phase = "host_preview"
-	PhasePlaying     Phase = "playing"
-	PhaseRoundOver   Phase = "round_over"
+	PhaseLobby      Phase = "lobby"
+	PhaseTopic      Phase = "topic"
+	PhaseGenerating Phase = "generating"
+	PhasePlaying    Phase = "playing"
+	PhaseRoundOver  Phase = "round_over"
 )
 
 const (
@@ -47,8 +46,6 @@ const (
 type DeckSource interface {
 	Enabled() bool
 	Generate(ctx context.Context, req cards.Request, progress func(string)) (*cards.Deck, error)
-	Reroll(ctx context.Context, deck *cards.Deck) (cards.Card, error)
-	Custom(ctx context.Context, name string) (cards.Card, error)
 }
 
 type Player struct {
@@ -59,7 +56,7 @@ type Player struct {
 	Connected bool
 	LastSeen  time.Time
 
-	InRound  bool // dealt a card this round (false = spectator)
+	InRound  bool // set when cards start generating; false = spectator
 	CardID   string
 	Finished bool
 	Place    int
@@ -87,16 +84,13 @@ type Room struct {
 	players []*Player
 
 	// Round setup.
-	topic       string
-	difficulty  cards.Difficulty
-	withPreview bool
-	status      string // progress or last error, shown to the host
-	deck        *cards.Deck
-	deckBusy    bool // a reroll/replace is running outside the lock
-	genID       int
-	cancelGen   context.CancelFunc
-	lastGenAt   time.Time
-	round       int
+	topic      string
+	difficulty cards.Difficulty
+	status     string // progress or last error, shown to the host
+	genID      int
+	cancelGen  context.CancelFunc
+	lastGenAt  time.Time
+	round      int
 
 	// Play.
 	cards     map[string]cards.Card // card ID -> card
@@ -109,7 +103,7 @@ type Room struct {
 }
 
 func newRoom(code string, src DeckSource) *Room {
-	return &Room{Code: code, created: time.Now(), source: src, phase: PhaseLobby, difficulty: cards.Medium, withPreview: true}
+	return &Room{Code: code, created: time.Now(), source: src, phase: PhaseLobby, difficulty: cards.Medium}
 }
 
 // ---- connection lifecycle ----
@@ -202,9 +196,6 @@ type inbound struct {
 	Text       string `json:"text"`
 	Topic      string `json:"topic"`
 	Difficulty string `json:"difficulty"`
-	Preview    *bool  `json:"preview"`
-	Index      int    `json:"index"`
-	Name       string `json:"name"`
 	EntryID    int    `json:"entryId"`
 	PlayerID   string `json:"playerId"`
 }
@@ -215,13 +206,6 @@ func (r *Room) Handle(pid string, raw []byte) error {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return errors.New("bad message")
 	}
-	switch m.Type {
-	case "reroll":
-		return r.reroll(pid, m.Index)
-	case "replace_card":
-		return r.replaceCard(pid, m.Index, m.Name)
-	}
-
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	p := r.player(pid)
@@ -235,13 +219,11 @@ func (r *Room) Handle(pid string, raw []byte) error {
 	case "choose_topic":
 		err = r.chooseTopic(p)
 	case "generate":
-		err = r.generate(p, m.Topic, m.Difficulty, m.Preview)
+		err = r.generate(p, m.Topic, m.Difficulty)
 	case "test_deck":
-		err = r.useTestDeck(p, m.Preview)
+		err = r.useTestDeck(p)
 	case "back_to_topic":
 		err = r.backToTopic(p)
-	case "start_round":
-		err = r.startRound(p)
 	case "end_turn":
 		err = r.endTurn(p)
 	case "guess":
@@ -286,7 +268,7 @@ func (r *Room) chooseTopic(p *Player) error {
 		return err
 	}
 	switch r.phase {
-	case PhaseLobby, PhaseRoundOver, PhaseHostPreview:
+	case PhaseLobby, PhaseRoundOver:
 	default:
 		return fmt.Errorf("can't pick a topic during %s", r.phase)
 	}
@@ -300,11 +282,8 @@ func (r *Room) backToTopic(p *Player) error {
 	if err := r.requireHost(p); err != nil {
 		return err
 	}
-	if r.phase != PhaseGenerating && r.phase != PhaseHostPreview {
+	if r.phase != PhaseGenerating {
 		return errors.New("nothing to cancel")
-	}
-	if r.deckBusy {
-		return errors.New("wait for the current reroll to finish")
 	}
 	r.resetRound()
 	r.phase = PhaseTopic
@@ -314,9 +293,6 @@ func (r *Room) backToTopic(p *Player) error {
 func (r *Room) toLobby(p *Player) error {
 	if err := r.requireHost(p); err != nil {
 		return err
-	}
-	if r.deckBusy {
-		return errors.New("wait for the current reroll to finish")
 	}
 	r.resetRound()
 	r.phase = PhaseLobby
@@ -331,7 +307,6 @@ func (r *Room) resetRound() {
 		r.cancelGen = nil
 	}
 	r.genID++
-	r.deck = nil
 	r.cards = nil
 	r.turnOrder = nil
 	r.turnID = ""
@@ -340,6 +315,14 @@ func (r *Room) resetRound() {
 	r.places = 0
 	for _, q := range r.players {
 		q.InRound, q.CardID, q.Finished, q.Place = false, "", false, 0
+	}
+}
+
+// lockInPlayers fixes who plays this round; anyone joining after this
+// spectates until the next round.
+func (r *Room) lockInPlayers() {
+	for _, q := range r.players {
+		q.InRound = q.Connected
 	}
 }
 
@@ -353,7 +336,7 @@ func (r *Room) roundPlayerCount() int {
 	return n
 }
 
-func (r *Room) generate(p *Player, topic, difficulty string, preview *bool) error {
+func (r *Room) generate(p *Player, topic, difficulty string) error {
 	if err := r.requireHost(p); err != nil {
 		return err
 	}
@@ -374,9 +357,7 @@ func (r *Room) generate(p *Player, topic, difficulty string, preview *bool) erro
 	r.lastGenAt = time.Now()
 	r.topic = topic
 	r.difficulty = cards.ParseDifficulty(difficulty)
-	if preview != nil {
-		r.withPreview = *preview
-	}
+	r.lockInPlayers()
 	r.phase = PhaseGenerating
 	r.status = "Starting…"
 	r.genID++
@@ -412,7 +393,7 @@ func (r *Room) generate(p *Player, topic, difficulty string, preview *bool) erro
 	return nil
 }
 
-func (r *Room) useTestDeck(p *Player, preview *bool) error {
+func (r *Room) useTestDeck(p *Player) error {
 	if err := r.requireHost(p); err != nil {
 		return err
 	}
@@ -423,9 +404,7 @@ func (r *Room) useTestDeck(p *Player, preview *bool) error {
 	if n < MinPlayers {
 		return fmt.Errorf("need at least %d players online", MinPlayers)
 	}
-	if preview != nil {
-		r.withPreview = *preview
-	}
+	r.lockInPlayers()
 	r.genID++
 	deck := cards.TestDeck(n)
 	r.topic = deck.Topic
@@ -433,118 +412,34 @@ func (r *Room) useTestDeck(p *Player, preview *bool) error {
 	return nil
 }
 
-// deckReady moves to host preview, or straight into play when the host
-// chose not to preview.
+// deckReady deals the deck at once, so nobody (the host included) sees the
+// cards before they are dealt. If dealing fails, the host picks again.
 func (r *Room) deckReady(deck *cards.Deck) {
-	r.deck = deck
 	r.status = ""
-	r.phase = PhaseHostPreview
-	if !r.withPreview {
-		if err := r.dealAndStart(); err != nil {
-			r.status = err.Error()
-		}
-	}
-}
-
-// reroll replaces preview card i with a spare. The lookup can hit the
-// network, so it runs without the room lock; deckBusy serializes it.
-func (r *Room) reroll(pid string, i int) error {
-	return r.swapCard(pid, i, func(ctx context.Context, d *cards.Deck) (cards.Card, error) {
-		return r.source.Reroll(ctx, d)
-	})
-}
-
-func (r *Room) replaceCard(pid string, i int, name string) error {
-	name = cleanText(name, maxTopicLen)
-	if name == "" {
-		return errors.New("type a name for the card")
-	}
-	return r.swapCard(pid, i, func(ctx context.Context, _ *cards.Deck) (cards.Card, error) {
-		c, err := r.source.Custom(ctx, name)
-		if err != nil {
-			// Keep the host's card even if the picture lookup failed.
-			return cards.Card{ID: cards.NewID(), Name: name}, nil
-		}
-		return c, nil
-	})
-}
-
-func (r *Room) swapCard(pid string, i int, fetch func(context.Context, *cards.Deck) (cards.Card, error)) error {
-	r.mu.Lock()
-	p := r.player(pid)
-	switch {
-	case p == nil:
-		r.mu.Unlock()
-		return errors.New("you are not in this room")
-	case p.ID != r.hostID:
-		r.mu.Unlock()
-		return errors.New("only the host can do that")
-	case r.phase != PhaseHostPreview || r.deck == nil:
-		r.mu.Unlock()
-		return errors.New("cards can only be changed during the preview")
-	case i < 0 || i >= len(r.deck.Cards):
-		r.mu.Unlock()
-		return errors.New("no such card")
-	case r.deckBusy:
-		r.mu.Unlock()
-		return errors.New("already changing a card")
-	}
-	r.deckBusy = true
-	deck, id := r.deck, r.genID
-	r.status = "Finding a new card…"
-	r.broadcastLocked()
-	r.mu.Unlock()
-
-	ctx, cancel := context.WithTimeout(cards.WithRoom(context.Background(), r.Code), 90*time.Second)
-	defer cancel()
-	card, err := fetch(ctx, deck)
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.deckBusy = false
-	r.status = ""
-	if r.genID != id || r.deck != deck || r.phase != PhaseHostPreview {
-		r.broadcastLocked()
-		return nil
-	}
-	if err != nil {
+	if err := r.dealAndStart(deck); err != nil {
+		r.phase = PhaseTopic
 		r.status = err.Error()
-		r.broadcastLocked()
-		return err
 	}
-	deck.Cards[i] = card
-	r.broadcastLocked()
-	return nil
 }
 
-func (r *Room) startRound(p *Player) error {
-	if err := r.requireHost(p); err != nil {
-		return err
-	}
-	if r.phase != PhaseHostPreview {
-		return errors.New("no deck to start with")
-	}
-	if r.deckBusy {
-		return errors.New("wait for the current reroll to finish")
-	}
-	return r.dealAndStart()
-}
-
-// dealAndStart shuffles the deck onto the online players. The host saw the
-// deck in preview but not who gets which card.
-func (r *Room) dealAndStart() error {
+// dealAndStart shuffles the deck onto the locked-in players who are still
+// online.
+func (r *Room) dealAndStart(deck *cards.Deck) error {
 	var dealt []*Player
 	for _, q := range r.players {
-		if q.Connected {
+		if q.InRound && q.Connected {
 			dealt = append(dealt, q)
 		}
+	}
+	deckCards := append([]cards.Card(nil), deck.Cards...)
+	if len(deckCards) < len(dealt) {
+		dealt = dealt[:len(deckCards)]
 	}
 	if len(dealt) < MinPlayers {
 		return fmt.Errorf("need at least %d players online", MinPlayers)
 	}
-	deckCards := append([]cards.Card(nil), r.deck.Cards...)
-	if len(deckCards) < len(dealt) {
-		return fmt.Errorf("deck has %d cards but %d players are online; go back and regenerate", len(deckCards), len(dealt))
+	for _, q := range r.players {
+		q.InRound = false
 	}
 	rand.Shuffle(len(deckCards), func(i, j int) { deckCards[i], deckCards[j] = deckCards[j], deckCards[i] })
 	r.cards = map[string]cards.Card{}
@@ -560,7 +455,6 @@ func (r *Room) dealAndStart() error {
 	r.turnOrder = append(r.turnOrder[k:], r.turnOrder[:k]...)
 	r.log, r.places, r.turnNum = nil, 0, 0
 	r.round++
-	r.deck = nil
 	r.phase = PhasePlaying
 	r.status = ""
 	r.setTurn(r.turnOrder[0])

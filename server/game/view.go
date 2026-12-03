@@ -37,19 +37,13 @@ type RoomView struct {
 	Players      []PlayerView `json:"players"`
 	Topic        string       `json:"topic"`
 	Difficulty   string       `json:"difficulty"`
-	WithPreview  bool         `json:"withPreview"`
 	Status       string       `json:"status"`
 	AIEnabled    bool         `json:"aiEnabled"`
 	Round        int          `json:"round"`
 	TurnPlayerID string       `json:"turnPlayerId"`
 	TurnNum      int          `json:"turnNum"`
 	Log          []*LogEntry  `json:"log"`
-	// Preview is the unassigned deck, sent only to the host during
-	// host_preview.
-	Preview    []CardView `json:"preview,omitempty"`
-	DeckBusy   bool       `json:"deckBusy"`
-	SpareCount int        `json:"spareCount"`
-	MinPlayers int        `json:"minPlayers"`
+	MinPlayers   int          `json:"minPlayers"`
 }
 
 func toView(c cards.Card) *CardView {
@@ -78,14 +72,12 @@ func (r *Room) viewFor(viewer *Player) RoomView {
 		HostID:       r.hostID,
 		Topic:        r.topic,
 		Difficulty:   string(r.difficulty),
-		WithPreview:  r.withPreview,
 		Status:       r.status,
 		AIEnabled:    r.source != nil && r.source.Enabled(),
 		Round:        r.round,
 		TurnPlayerID: r.turnID,
 		TurnNum:      r.turnNum,
 		Log:          r.log,
-		DeckBusy:     r.deckBusy,
 		MinPlayers:   MinPlayers,
 	}
 	if v.Log == nil {
@@ -101,12 +93,6 @@ func (r *Room) viewFor(viewer *Player) RoomView {
 			}
 		}
 		v.Players = append(v.Players, pv)
-	}
-	if r.phase == PhaseHostPreview && viewer.ID == r.hostID && r.deck != nil {
-		for _, c := range r.deck.Cards {
-			v.Preview = append(v.Preview, *toView(c))
-		}
-		v.SpareCount = r.deck.SpareCount()
 	}
 	return v
 }
